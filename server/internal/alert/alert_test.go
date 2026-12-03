@@ -65,3 +65,22 @@ func TestDefaultRulesSanity(t *testing.T) {
 		}
 	}
 }
+
+func TestMaxTempSkipsWifiAndOutliers(t *testing.T) {
+	sm := collect.Sample{Temps: map[string]float64{
+		"package-thermal": 55, "sda": 68, "iwlwifi_1": 127, "wlan0": 130,
+	}}
+	// 硬盘温度不应把无线网卡哨兵值（127/130）算进去
+	if got := maxTemp(sm, false); got != 68 {
+		t.Fatalf("maxTemp(disk) = %v, want 68", got)
+	}
+	// SoC 温度不受影响
+	if got := maxTemp(sm, true); got != 55 {
+		t.Fatalf("maxTemp(soc) = %v, want 55", got)
+	}
+	// 只有无线网卡与越界值时不产生有效温度
+	sm2 := collect.Sample{Temps: map[string]float64{"iwlwifi_2": 127, "sda": -273}}
+	if got := maxTemp(sm2, false); got != -273 {
+		t.Fatalf("maxTemp(disk) = %v, want -273（无有效值）", got)
+	}
+}

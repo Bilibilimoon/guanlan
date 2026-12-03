@@ -75,6 +75,16 @@ export function tempTip(locale = 'zh') {
   return TEMP_TIPS[locale] || TEMP_TIPS.zh
 }
 
+// 温度读数是否可信。部分传感器未初始化/固件异常时会返回哨兵值
+// （Intel 无线网卡 iwlwifi 常见 127/128），展示前统一过滤。
+const WIFI_RE = /iwlwifi|wifi|wlan|^wlp/i
+export function validTemp(key, v) {
+  if (typeof v !== 'number' || !isFinite(v)) return false
+  if (v < -40 || v > 150) return false
+  if (WIFI_RE.test(key) && (v <= 0 || v > 125)) return false
+  return true
+}
+
 export function fmtClock(ts) {
   const d = new Date(ts * 1000)
   const p = (x) => String(x).padStart(2, '0')

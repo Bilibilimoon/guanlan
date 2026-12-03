@@ -216,5 +216,13 @@ export default {
     histImportBtn: '导入历史',
     histImportFail: '导入失败：不是观澜导出的数据库文件，或文件里含有本机不认识的指标',
     histImportDone: '导入完成（合计 {n} 行）',
+    exportAll: '全部历史', exportCustom: '自定义时间段',
+    exportFrom: '从', exportTo: '到',
+    exportBusy: '生成中…',
+    exportProgress: '正在生成：{done} / {total} 行，{size}',
+    exportDone: '生成完成（{n} 行，{size}），开始下载…',
+    exportFail: '导出失败',
+    exportBadRange: '时间范围无效：开始时间必须早于结束时间',
+    exportHint: '导出在后台生成，可以离开本页；生成完成后浏览器直接下载，下载进度见浏览器下载栏。文件中包含所选时间段的监控历史、告警与访问记录。',
   },
 }

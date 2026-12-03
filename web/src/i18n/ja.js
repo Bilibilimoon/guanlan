@@ -134,5 +134,13 @@ export default {
     histExport: '履歴データ', histExportBtn: '履歴をエクスポート', histImportBtn: '履歴をインポート',
     histImportFail: '取込失敗：観瀾がエクスポートしたデータベースではないか、この機種が認識しない指標が含まれています',
     histImportDone: '取込完了（合計 {n} 行）',
+    exportAll: '全履歴', exportCustom: 'カスタム範囲',
+    exportFrom: '開始', exportTo: '終了',
+    exportBusy: '生成中…',
+    exportProgress: '生成中：{done} / {total} 行、{size}',
+    exportDone: '生成完了（{n} 行、{size}）、ダウンロード開始…',
+    exportFail: 'エクスポート失敗',
+    exportBadRange: '期間が不正です：開始は終了より前にしてください',
+    exportHint: 'バックグラウンドで生成するため、このページを離れても構いません。完了するとブラウザが直接ダウンロードし、ダウンロードバーに進捗が表示されます。',
   },
 }

@@ -139,21 +139,95 @@ function fmtSize(n) {
   return Math.max(1, Math.round(n / 1024)) + ' KB'
 }
 
-// 历史数据导出 / 导入
-function exportHistory() {
-  fetch('api/history/export', { headers: { 'X-Requested-With': 'guanlan' } })
-    .then((r) => {
-      if (!r.ok) throw new Error(String(r.status))
-      return r.blob()
-    })
-    .then((b) => {
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(b)
-      a.download = `guanlan-history-${new Date().toISOString().slice(0, 10)}.db`
-      a.click()
-      URL.revokeObjectURL(a.href)
-    })
-    .catch(() => { histMsg.value = t('set.importFail') })
+// 历史数据导出：选时间段 → 后台生成（轮询进度）→ 浏览器原生下载
+const exportRange = ref('7d')
+const exportFrom = ref('')
+const exportTo = ref('')
+const exportJob = ref(null) // {id,status,stage,done,total,bytes,error}
+const exportMsg = ref('')
+let exportTimer = null
+
+function toLocalInput(d) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+function initExportWindow() {
+  const now = new Date()
+  exportTo.value = toLocalInput(now)
+  exportFrom.value = toLocalInput(new Date(now.getTime() - 7 * 86400e3))
+}
+initExportWindow()
+
+function exportWindow() {
+  const now = Math.floor(Date.now() / 1000)
+  if (exportRange.value === 'all') return { start: 0, end: now }
+  if (exportRange.value === 'custom') {
+    const s = exportFrom.value ? Math.floor(new Date(exportFrom.value).getTime() / 1000) : 0
+    const e = exportTo.value ? Math.floor(new Date(exportTo.value).getTime() / 1000) : now
+    return { start: Math.max(0, s || 0), end: Math.min(e || now, now) }
+  }
+  const hours = exportRange.value === '24h' ? 24 : exportRange.value === '30d' ? 720 : 168
+  return { start: now - hours * 3600, end: now }
+}
+
+const exportPct = computed(() => {
+  const j = exportJob.value
+  if (!j) return 0
+  if (j.status === 'done') return 100
+  if (!j.total) return 0
+  return Math.min(99, Math.round((j.done / j.total) * 100))
+})
+const exportProgressText = computed(() => {
+  const j = exportJob.value
+  if (!j) return ''
+  if (j.status === 'done') return t('set.exportDone', { n: j.done, size: fmtSize(j.bytes) })
+  if (j.status === 'error') return t('set.exportFail')
+  return t('set.exportProgress', { done: j.done, total: j.total, size: fmtSize(j.bytes) })
+})
+
+async function startExport() {
+  if (exportJob.value?.status === 'running') return
+  exportMsg.value = ''
+  const { start, end } = exportWindow()
+  if (!(end > start)) {
+    exportMsg.value = t('set.exportBadRange')
+    setTimeout(() => (exportMsg.value = ''), 4000)
+    return
+  }
+  try {
+    const d = await postJSON('api/history/export', { start, end })
+    exportJob.value = { id: d.id, status: 'running', done: 0, total: 0, bytes: 0 }
+    pollExport()
+  } catch (e) {
+    exportMsg.value = String(e?.message || '').includes('409') ? t('set.exportBusy') : t('set.exportFail')
+    setTimeout(() => (exportMsg.value = ''), 4000)
+  }
+}
+async function pollExport() {
+  const id = exportJob.value?.id
+  if (!id) return
+  try {
+    const s = await getJSON(`api/history/export/status?id=${encodeURIComponent(id)}`)
+    exportJob.value = s
+    if (s.status === 'done') {
+      downloadExport(id)
+      return
+    }
+    if (s.status === 'error') return
+    exportTimer = setTimeout(pollExport, 800)
+  } catch (e) {
+    exportTimer = setTimeout(pollExport, 1500)
+  }
+}
+function downloadExport(id) {
+  // 原生下载：响应带 Content-Length 且不压缩，浏览器下载栏会显示进度。
+  const a = document.createElement('a')
+  a.href = `api/history/export/download?id=${encodeURIComponent(id)}`
+  a.download = ''
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => { if (exportJob.value?.status === 'done') exportJob.value = null }, 5000)
 }
 const histFile = ref(null)
 const histMsg = ref('')
@@ -357,11 +431,31 @@ async function doClear() {
       </div>
       <div class="row">
         <label>{{ t('set.histExport') }}</label>
-        <button class="btn" @click="exportHistory">{{ t('set.histExportBtn') }}</button>
+        <select v-model="exportRange" class="sel">
+          <option value="24h">24h</option>
+          <option value="7d">7d</option>
+          <option value="30d">30d</option>
+          <option value="all">{{ t('set.exportAll') }}</option>
+          <option value="custom">{{ t('set.exportCustom') }}</option>
+        </select>
+        <button class="btn" :disabled="exportJob?.status === 'running'" @click="startExport">
+          {{ exportJob?.status === 'running' ? t('set.exportBusy') : t('set.histExportBtn') }}</button>
         <button class="btn" :disabled="histBusy" @click="histFile && histFile.click()">{{ t('set.histImportBtn') }}</button>
         <input ref="histFile" type="file" accept=".db,application/octet-stream" style="display:none" @change="pickHistory" />
         <span v-if="histMsg" class="ok">{{ histMsg }}</span>
+        <span v-if="exportMsg" class="warn">{{ exportMsg }}</span>
       </div>
+      <div v-if="exportRange === 'custom'" class="row">
+        <label>{{ t('set.exportFrom') }}</label>
+        <input class="txt" type="datetime-local" v-model="exportFrom" />
+        <label>{{ t('set.exportTo') }}</label>
+        <input class="txt" type="datetime-local" v-model="exportTo" />
+      </div>
+      <div v-if="exportJob" class="row export-row">
+        <div class="track"><div class="bar" :style="{ width: exportPct + '%' }"></div></div>
+        <span class="hint">{{ exportProgressText }}</span>
+      </div>
+      <p class="hint">{{ t('set.exportHint') }}</p>
       <div class="row"><label>{{ t('set.version') }}</label><b class="mono">{{ meta?.version || '-' }}</b></div>
     </section>
 
@@ -439,4 +533,7 @@ async function doClear() {
 .modal p { font-size: 13px; color: var(--text); }
 .modal .warn { color: var(--red); }
 .modal-btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.export-row { gap: 10px; }
+.track { flex: 1; height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.bar { height: 100%; background: var(--green); transition: width .3s; }
 </style>

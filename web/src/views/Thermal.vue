@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import LiveChart from '../components/LiveChart.vue'
 import StatCard from '../components/StatCard.vue'
 import { getJSON, poll } from '../api'
-import { fmtC, pressureColor, tempName, tempTip } from '../fmt'
+import { fmtC, pressureColor, tempName, tempTip, validTemp } from '../fmt'
 
 const { t, locale } = useI18n()
 const latest = ref(null)
@@ -72,17 +72,22 @@ onBeforeUnmount(() => stop && stop())
 const COLORS = ['#f85149', '#d29922', '#bc8cff', '#39c5cf', '#2f81f7', '#3fb950', '#ff7b72', '#7ee787']
 const series = computed(() => {
   const keys = [...new Set(rows.value.flatMap((r) => Object.keys(r.temps || {})))]
-  return keys.map((k, i) => ({
-    name: tempName(k, locale.value),
-    color: COLORS[i % COLORS.length],
-    points: rows.value.filter((r) => r.temps && r.temps[k] != null).map((r) => [r.t, r.temps[k]]),
-  }))
+  return keys
+    .map((k, i) => ({
+      name: tempName(k, locale.value),
+      color: COLORS[i % COLORS.length],
+      points: rows.value
+        .filter((r) => r.temps && validTemp(k, r.temps[k]))
+        .map((r) => [r.t, r.temps[k]]),
+    }))
+    .filter((s) => s.points.length > 0)
 })
 
 const cards = computed(() => {
   const sm = latest.value
   if (!sm) return []
   return Object.entries(sm.temps || {})
+    .filter(([k, v]) => validTemp(k, v))
     .sort((a, b) => b[1] - a[1])
     .slice(0, 9)
     .map(([k, v]) => ({

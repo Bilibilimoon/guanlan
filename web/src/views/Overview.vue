@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import StatCard from '../components/StatCard.vue'
 import LiveChart from '../components/LiveChart.vue'
 import { getJSON, postJSON, poll } from '../api'
-import { fmtBytes, fmtBps, fmtGiB, fmtPct, fmtC, fmtUptime, fmtDur, pressureColor, tempName, tempTip } from '../fmt'
+import { fmtBytes, fmtBps, fmtGiB, fmtPct, fmtC, fmtUptime, fmtDur, pressureColor, tempName, tempTip, validTemp } from '../fmt'
 
 const { t, locale } = useI18n()
 const C = { blue: '#2f81f7', green: '#3fb950', purple: '#bc8cff', orange: '#d29922', red: '#f85149', cyan: '#39c5cf' }
@@ -428,7 +428,9 @@ const maxTemp = computed(() => {
   const sm = latest.value
   if (!sm) return null
   let key = null, v = -Infinity
-  for (const [k, tv] of Object.entries(sm.temps || {})) if (tv > v) { v = tv; key = k }
+  for (const [k, tv] of Object.entries(sm.temps || {})) {
+    if (validTemp(k, tv) && tv > v) { v = tv; key = k }
+  }
   return v > -Infinity ? { key, v } : null
 })
 
@@ -447,11 +449,11 @@ const thermalColors = [C.red, C.orange, C.purple, C.cyan]
 function buildThermal(s) {
   if (!s.length) return []
   return thermalKeys
-    .filter((k) => s.some((x) => x.temps && x.temps[k] != null))
+    .filter((k) => s.some((x) => x.temps && validTemp(k, x.temps[k])))
     .map((k, i) => ({
       name: tempName(k, locale.value),
       color: thermalColors[i],
-      points: s.filter((x) => x.temps && x.temps[k] != null).map((x) => [x.t, x.temps[k]]),
+      points: s.filter((x) => x.temps && validTemp(k, x.temps[k])).map((x) => [x.t, x.temps[k]]),
     }))
 }
 

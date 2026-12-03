@@ -1,5 +1,5 @@
 appname                    = guanlan
-version                    = 0.5.21
+version                    = 0.5.22
 display_name               = 观澜
 desc                       = 系统监控工具：实时查看 CPU、内存、温度、风扇、网络、磁盘与进程状态，并保留 10 秒至 1 年的历史曲线。仅 fnOS 管理员可用。
 platform                   = all
@@ -15,4 +15,4 @@ service_port               = ${wizard_port}
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.5.21：按 fnOS 规范修正生命周期脚本（未运行状态码、失败日志、启动健康检查）；端口声明改为向导变量 wizard_port，可在应用设置中修改；新增设置页「直连访问」开关，关闭后仅桌面入口可用；日志与 PID 文件权限收紧为 600；构建脚本加固（版本注入、测试、打包前检查）。
+changelog                  = 0.5.22：历史导出支持选择时间段（24 小时 / 7 天 / 30 天 / 全部 / 自定义），改为后台生成并在设置页显示进度，完成后浏览器原生下载；修复无线网卡温度传感器偶发返回一百多度的异常读数，采集与告警均过滤哨兵值。

@@ -126,11 +126,18 @@ func metricValue(metric string, sm collect.Sample) (float64, bool) {
 }
 
 // maxTemp: soc=true 取 SoC 各路（key 含 -thermal），否则取硬盘温度。
+// 无线网卡（iwlwifi 等）读数不可靠，不参与告警；明显越界的哨兵值同样忽略。
 func maxTemp(sm collect.Sample, soc bool) float64 {
 	m := -273.0
 	for k, v := range sm.Temps {
 		isSoc := strings.Contains(k, "-thermal")
 		if isSoc != soc {
+			continue
+		}
+		if !soc && collect.IsWifiTempSensor(k) {
+			continue
+		}
+		if v < -40 || v > 150 {
 			continue
 		}
 		if v > m {

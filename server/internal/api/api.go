@@ -57,6 +57,9 @@ type Server struct {
 
 	failMu    sync.Mutex
 	authFails map[string]*authFail
+
+	exportMu sync.Mutex
+	exports  map[string]*exportJob
 }
 
 func New(col *collect.Collector, st *store.Store, opt Options) http.Handler {
@@ -64,6 +67,7 @@ func New(col *collect.Collector, st *store.Store, opt Options) http.Handler {
 		col: col, st: st, opt: opt, pub: newPublicIPProber(),
 		authCache: map[[32]byte]time.Time{},
 		authFails: map[string]*authFail{},
+		exports:   map[string]*exportJob{},
 	}
 	mux := http.NewServeMux()
 
@@ -78,7 +82,9 @@ func New(col *collect.Collector, st *store.Store, opt Options) http.Handler {
 	mux.HandleFunc("/api/config/export", s.gate(s.configExport))
 	mux.HandleFunc("/api/config/import", s.gate(s.configImport))
 	mux.HandleFunc("/api/data/clear", s.gate(s.dataClear))
-	mux.HandleFunc("/api/history/export", s.gate(s.historyExport))
+	mux.HandleFunc("POST /api/history/export", s.gate(s.historyExportStart))
+	mux.HandleFunc("GET /api/history/export/status", s.gate(s.historyExportStatus))
+	mux.HandleFunc("GET /api/history/export/download", s.gate(s.historyExportDownload))
 	mux.HandleFunc("/api/history/import", s.gate(s.historyImport))
 	mux.HandleFunc("/api/processes", s.gateRO(s.processes))
 	mux.HandleFunc("/api/alerts", s.gateRO(s.alerts))
@@ -157,6 +163,11 @@ func MarkTCP(h http.Handler) http.Handler {
 // gzip 压缩 JSON 响应（环形缓冲/序列数据体积较大）。
 func (s *Server) gzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 历史导出下载必须保留 Content-Length 与原始字节：浏览器据此显示原生下载进度。
+		if strings.HasSuffix(r.URL.Path, "/api/history/export/download") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
 			r.Method != http.MethodGet {
 			next.ServeHTTP(w, r)

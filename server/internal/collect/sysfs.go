@@ -2,11 +2,40 @@ package collect
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
+
+// 温度读数合理区间。部分传感器在未初始化/固件异常时会返回哨兵值
+// （Intel 无线网卡 iwlwifi 常见 127/128，也有 0 或 -273），直接展示
+// 或参与告警会造成“一百多度”的假象，故采集端统一过滤。
+const (
+	tempMinC     = -40.0 // 通用下限（°C）
+	tempMaxC     = 150.0 // 通用上限（°C）
+	wifiTempMaxC = 125.0 // 无线网卡上限（°C），127/128 为固件哨兵
+)
+
+// IsWifiTempSensor 判断温度传感器是否属于无线网卡。
+func IsWifiTempSensor(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "iwlwifi") || strings.Contains(n, "wifi") ||
+		strings.Contains(n, "wlan") || strings.HasPrefix(n, "wlp")
+}
+
+// validTemp 过滤不可能的温度读数：通用 -40~150°C；无线网卡额外要求
+// 0 < t <= 125°C（0 与 127/128 均是固件哨兵/未初始化值）。
+func validTemp(name string, c float64) bool {
+	if math.IsNaN(c) || math.IsInf(c, 0) || c < tempMinC || c > tempMaxC {
+		return false
+	}
+	if IsWifiTempSensor(name) && (c <= 0 || c > wifiTempMaxC) {
+		return false
+	}
+	return true
+}
 
 // readTemps 汇总温度：
 //   - /sys/class/thermal/thermal_zone*（SoC 各路，type 即 key）
@@ -30,7 +59,9 @@ func readTemps() map[string]float64 {
 		if err != nil {
 			continue
 		}
-		out[key] = float64(mv) / 1000
+		if c := float64(mv) / 1000; validTemp(key, c) {
+			out[key] = c
+		}
 	}
 
 	// 硬盘温度：drivetemp hwmon，device 符号链接指向块设备
@@ -64,7 +95,9 @@ func readTemps() map[string]float64 {
 			if len(tempFiles) > 1 { // 多块盘共用一个 hwmon 时加序号
 				k = key + "." + strings.TrimSuffix(strings.TrimPrefix(filepath.Base(tf), "temp"), "_input")
 			}
-			out[k] = float64(mv) / 1000
+			if c := float64(mv) / 1000; validTemp(k, c) {
+				out[k] = c
+			}
 		}
 	}
 	return out

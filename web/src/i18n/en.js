@@ -216,5 +216,13 @@ export default {
     histImportBtn: 'Import history',
     histImportFail: 'Import failed: not a Guanlan database export, or it contains metrics this machine does not know',
     histImportDone: 'Imported (total {n} rows)',
+    exportAll: 'All history', exportCustom: 'Custom range',
+    exportFrom: 'From', exportTo: 'To',
+    exportBusy: 'Generating…',
+    exportProgress: 'Generating: {done} / {total} rows, {size}',
+    exportDone: 'Ready ({n} rows, {size}), downloading…',
+    exportFail: 'Export failed',
+    exportBadRange: 'Invalid range: start must be earlier than end',
+    exportHint: 'The export runs in the background, so you can leave this page; when ready the browser downloads it directly and shows progress in its download bar. The file contains monitor history, alerts and access records for the selected range.',
   },
 }
