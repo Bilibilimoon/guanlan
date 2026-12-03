@@ -344,7 +344,9 @@ Vue3 + Vite + vue-i18n + ECharts 按需（gzip ~210KB）。页面懒加载分 ch
 3. 覆盖升级真机验证（应用中心界面安装新包，勿用 CLI 覆盖）：healthz / 管理员
    200 / 403 矩阵 / TCP 只读 / 版本号；升级前先导出配置与历史，并核对数据仍在。
 4. git 提交（过 git-privacy-check skill；fpk 是构建产物不进 git）。
-5. GitHub Release 挂 fpk（推送前对 fpk 解包复扫隐私）。
+5. GitHub Release：push tag 后用 GitHub API 创建 release 并上传
+   `pkg/guanlan/guanlan.fpk`，核对 API 返回的 `digest` 与本地 `sha256sum` 一致；
+   发布前对 fpk 解包复扫隐私。
 
 ## 9. 版本史
 
