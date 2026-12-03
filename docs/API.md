@@ -26,6 +26,8 @@
 | `/api/config` | POST | 管理 + CSRF | 修改配置（见下） |
 | `/api/config/export` | GET | 管理 | 导出配置 JSON |
 | `/api/config/import` | POST | 管理 + CSRF | 导入配置 JSON |
+| `/api/net` | GET | 读 | 局域网直连状态（`tcpEnabled` / `tcpPort` / `restartRequired`） |
+| `/api/net` | POST | 管理 + CSRF | 切换局域网直连（见下），重启应用后生效 |
 | `/api/data/clear` | POST | 管理 + CSRF | 清空历史数据，body 必须为 `{"confirm":"CLEAR"}` |
 | `/api/alerts/rules` | POST/PUT | 管理 + CSRF | 整体替换告警规则（≤32 条） |
 | `/api/alerts/ack` | POST | 管理 + CSRF | 确认告警 |
@@ -86,6 +88,14 @@ body 为部分更新（只传要改的字段）：
 约束：`intervalMs` 100~15000；`dbIntervalMs` 只接受 5000/10000/15000/30000/60000；
 保留天数 1~3650 且 `l0 ≥ 1`；`authPass` 4~128 字符（启用登录时必填，密码不回显）；
 `diskMinGb` 0~100000（0 = 关闭保护）。响应回显修改后的完整配置。
+
+## `POST /api/net`
+
+body：`{"tcpEnabled": true|false}`。要求 `X-Requested-With: guanlan`（CSRF），
+非管理员 403；写入 `meta.tcp_enabled` 后返回
+`{"tcpEnabled": bool, "tcpPort": 9780, "restartRequired": true}`。
+**修改需重启应用生效**（应用设置页保存后有提示；`GUANLAN_DISABLE_TCP=1/true/yes/on`
+可强制关闭直连，优先级高于该开关）。
 
 ## 隐私与安全说明
 

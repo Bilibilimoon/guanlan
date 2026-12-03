@@ -1,6 +1,8 @@
 package store
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -124,5 +126,49 @@ func TestConcurrentQuery(t *testing.T) {
 	}
 	for i := 0; i < 8; i++ {
 		<-done
+	}
+}
+
+// TestOpenFilePermissions 校验库文件权限被收紧为 0600（旧库升级场景）。
+func TestOpenFilePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "perm.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("库文件权限 = %o, want 600", perm)
+	}
+	// WAL/SHM 视访问情况创建；存在则同样必须是 0600
+	for _, p := range []string{path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err == nil {
+			if perm := fi.Mode().Perm(); perm != 0o600 {
+				t.Errorf("%s 权限 = %o, want 600", p, perm)
+			}
+		}
+	}
+}
+
+// TestIsBusy 校验写锁错误分类（仅 BUSY/locked 可重试）。
+func TestIsBusy(t *testing.T) {
+	for _, msg := range []string{
+		"database is locked (5) (SQLITE_BUSY)",
+		"SQLITE_BUSY: database is locked",
+		"Database Is Locked",
+	} {
+		if !isBusy(errors.New(msg)) {
+			t.Errorf("isBusy(%q) = false, want true", msg)
+		}
+	}
+	if isBusy(errors.New("no such table: points_l0")) {
+		t.Error("普通 SQL 错误不应判为 busy")
+	}
+	if isBusy(nil) {
+		t.Error("nil 不应判为 busy")
 	}
 }

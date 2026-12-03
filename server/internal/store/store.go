@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -21,6 +22,9 @@ const (
 	RetainL2 = 365 * 86400 // 1 小时聚合
 )
 
+// busyTimeoutMs SQLite 写锁等待时长（毫秒）。
+const busyTimeoutMs = 10000
+
 type Store struct {
 	db *sql.DB
 
@@ -31,7 +35,7 @@ type Store struct {
 
 // Open 打开/初始化数据库（WAL、synchronous=NORMAL、页缓存限 2MB）。
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(1)&_pragma=busy_timeout(%d)&_pragma=cache_size(-2000)", path, busyTimeoutMs)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -39,12 +43,26 @@ func Open(path string) (*Store, error) {
 	// 单写连接足够（写入方只有落盘 goroutine），避免 SQLITE_BUSY
 	db.SetMaxOpenConns(2)
 
+	// 旧版本库文件可能由宽松 umask 创建：先收紧已有文件权限
+	chmodDBFiles(path)
+
 	s := &Store{db: db, ids: map[string]int64{}, stmts: map[string]*sql.Stmt{}}
 	if err := s.init(); err != nil {
 		db.Close()
 		return nil, err
 	}
+	// WAL/SHM 在首次访问时创建，再收紧一次（缺失文件忽略）
+	chmodDBFiles(path)
 	return s, nil
+}
+
+// chmodDBFiles 把库文件及其 WAL/SHM 权限收紧到 0600（不存在的文件忽略）。
+func chmodDBFiles(path string) {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			os.Chmod(p, 0o600)
+		}
+	}
 }
 
 func (s *Store) init() error {
@@ -120,7 +138,33 @@ func (s *Store) metricID(tx *sql.Tx, name string) (int64, error) {
 }
 
 // WriteSample 把一个样本的序列值写入 L0（单事务批量）。
+// 遇到 SQLITE_BUSY / "database is locked" 时按 100ms/500ms/1s 退避重试 3 次；
+// INSERT OR REPLACE 幂等，重试安全。
 func (s *Store) WriteSample(sm collect.Sample) error {
+	var err error
+	for i, wait := range []time.Duration{0, 100 * time.Millisecond, 500 * time.Millisecond, time.Second} {
+		if i > 0 {
+			time.Sleep(wait)
+		}
+		err = s.writeSampleOnce(sm)
+		if err == nil || !isBusy(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// isBusy 判断错误是否为 SQLite 写锁竞争（可安全重试）。
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked")
+}
+
+// writeSampleOnce 单次落盘尝试（不含重试）。
+func (s *Store) writeSampleOnce(sm collect.Sample) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

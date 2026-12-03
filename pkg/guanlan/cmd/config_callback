@@ -6,9 +6,10 @@ export TRIM_APPDEST="${TRIM_APPDEST:-$APP_ROOT/target}"
 export TRIM_PKGVAR="${TRIM_PKGVAR:-$APP_ROOT/var}"
 
 # fnOS 以包用户执行生命周期脚本；手动以 root 调用时先降权，
-# 避免留下 root 属主的文件导致下次启动失败
+# 避免留下 root 属主的文件导致下次启动失败。用户名取系统注入，缺省 guanlan。
+RUN_USER="${TRIM_USERNAME:-guanlan}"
 if [ "$(id -u)" = "0" ] && command -v setpriv >/dev/null 2>&1; then
-    exec setpriv --reuid=guanlan --regid=guanlan --init-groups -- "$0" "$@"
+    exec setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups -- "$0" "$@"
 fi
 
 was_running=0

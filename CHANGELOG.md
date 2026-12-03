@@ -3,6 +3,34 @@
 本项目的全部可见变更，倒序。架构决策与踩坑记录见 [DEVELOPMENT.md](DEVELOPMENT.md)；
 用户视角的功能说明见 [README.md](README.md)。
 
+## 0.5.21 - 2026-12-03
+
+### 打包与兼容
+
+- 按 fnOS 规范修正生命周期：`cmd/main` 的 `status` 未运行时返回 3（此前返回 1）；
+  启动失败写入 `TRIM_TEMP_LOGFILE`，便于安装/启动面板展示原因；启动后做
+  5 次 × 0.5s 健康检查。
+- 端口声明改为向导变量 `service_port=${wizard_port}`（`os_min_version` 提到
+  1.2.1200，`checkport=true`）；`cmd/main` 兼容旧 `port` 并校验 1024-65535。
+- 日志与 PID 文件权限收紧到 600；`config_callback` 降权用户改用
+  `$TRIM_USERNAME`（缺省 guanlan）。
+- `manifest` 精简简介与更新说明，`disable_authorization_path=true` 隐藏授权目录。
+- `install_init` 创建数据目录失败时不再输出错误噪音（目录由应用中心兜底创建）。
+- `build.sh` 加固：版本从 manifest 注入二进制、优先 `npm ci`、构建前
+  `go vet` + `go test`、fnpack 前检查必需项、输出包大小与 SHA256。
+
+### 新增
+
+- 设置页新增「直连访问」开关：关闭后不再监听局域网直连端口，仅保留 fnOS 桌面
+  入口；端口在应用设置中保存后自动重启生效，直连开关保存后重启应用生效。
+
+### 文档
+
+- README / DEVELOPMENT 补充安装与升级的准确说明：应用中心界面覆盖安装走官方
+  upgrade 流程；CLI 全新安装必须 `-e` 传入 `wizard_port`；`install-fpk` 对已装
+  应用不会升级，`install-local` 会卸载重装并删除 `/vol1/@appdata/guanlan` 数据，
+  升级前请先导出配置与历史。
+
 ## 0.5.20 - 2026-10-30
 
 ### 界面

@@ -3,6 +3,7 @@ package audit
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,11 +37,11 @@ func TestParseLine(t *testing.T) {
 
 func TestNormalizeIP(t *testing.T) {
 	cases := map[string]string{
-		"192.0.2.10":                        "192.0.2.10",
-		"::ffff:192.168.1.9":                    "192.168.1.9",
+		"192.0.2.10":           "192.0.2.10",
+		"::ffff:192.168.1.9":   "192.168.1.9",
 		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
-		"fd00::1":                               "fd00::1",
-		"fe80::1%eth0":                          "fe80::1",
+		"fd00::1":              "fd00::1",
+		"fe80::1%eth0":         "fe80::1",
 	}
 	for in, want := range cases {
 		if got := normalizeIP(in); got != want {
@@ -51,12 +52,12 @@ func TestNormalizeIP(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := map[string]string{
-		"192.0.2.10":       "public4",
-		"10.1.2.3":             "lan",
-		"100.64.1.1":           "lan",
-		"1.2.3.4":              "public4",
-		"2001:db8::/64":       "public6",
-		"fd00::1":              "lan",
+		"192.0.2.10":    "public4",
+		"10.1.2.3":      "lan",
+		"100.64.1.1":    "lan",
+		"1.2.3.4":       "public4",
+		"2001:db8::/64": "public6",
+		"fd00::1":       "lan",
 	}
 	for in, want := range cases {
 		if got := Classify(in); got != want {
@@ -101,7 +102,11 @@ func TestImportThenIncremental(t *testing.T) {
 	defer st.Close()
 
 	logPath := filepath.Join(dir, "access.log")
-	if err := os.WriteFile(logPath, []byte(line7+line404), 0o644); err != nil {
+	// 首次导入只收最近 7 天：日志时间取相对当前时间，避免写死日期后过期
+	stamp := time.Now().Add(-time.Hour).Format("02/Jan/2006:15:04:05 -0700")
+	l7 := strings.Replace(line7, "30/Oct/2026:20:17:34 +0800", stamp, 1)
+	l404 := strings.Replace(line404, "30/Oct/2026:20:15:00 +0800", stamp, 1)
+	if err := os.WriteFile(logPath, []byte(l7+l404), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetMeta("access_log_path", logPath); err != nil {
@@ -125,7 +130,7 @@ func TestImportThenIncremental(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString(line7)
+	f.WriteString(l7)
 	f.Close()
 	a.Step()
 

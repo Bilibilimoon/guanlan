@@ -1,6 +1,6 @@
 # 观澜（guanlan）开发记录（面向后续维护者 / AI）
 
-最后更新：2026-10-30，对应版本 **0.5.20**。发布渠道：GitHub Releases（tag 挂 `guanlan.fpk`），
+最后更新：2026-12-03，对应版本 **0.5.21**。发布渠道：GitHub Releases（tag 挂 `guanlan.fpk`），
 完整变更列表见 [CHANGELOG.md](CHANGELOG.md)。
 
 这份文档记录「为什么这么做」和「踩过哪些坑」，README.md 只讲用户怎么装怎么用。
@@ -31,16 +31,22 @@
 ./build.sh
 # 产物：pkg/guanlan/guanlan.fpk 与本机架构 ./guanlan
 
-# 单元测试（采集/存储/降采样/告警/鉴权/磁盘守卫共 32 例）
+# 单元测试（采集/存储/降采样/告警/鉴权/直连开关/磁盘守卫共 43 例）
 cd server && go test ./...
 
 # 本机直跑开发实例（跳过管理员校验）
 ./guanlan -dev -data ./data    # http://IP:9780
 
-# 装机（升级必须先卸载，fnpack 不支持原地升级）
-sudo appcenter-cli uninstall guanlan
-sudo appcenter-cli install-fpk pkg/guanlan/guanlan.fpk
+# 全新 CLI 安装：必须用 -e 传入向导变量，否则 appcenter 会报
+# "service_port variable wizard_port is missing" 并回滚。
+printf 'wizard_port=9780\n' > /tmp/guanlan.env
+sudo appcenter-cli install-fpk -e /tmp/guanlan.env pkg/guanlan/guanlan.fpk
 sudo appcenter-cli start guanlan
+
+# 升级：请在应用中心界面覆盖安装新版本 fpk（走官方 upgrade 流程）。
+# 不要用 appcenter-cli install-fpk 升级已安装应用：实测它是幂等的，输出
+# "is installed" 但版本不变；更不要用 install-local，它会先卸载再安装，
+# 并删除 /vol1/@appdata/guanlan 下的全部数据。升级前先导出配置与历史。
 ```
 
 装机版验证（socket 权限 0660，需 sudo）：
@@ -79,20 +85,40 @@ guanlan/
 |---|---|---|
 | `-addr` | 开发模式 HTTP 监听地址 | `:9780` |
 | `-sock` | Unix socket 路径（fnOS 网关模式，优先于 -addr） | 空 |
-| `-port` | 可选 TCP 只读端口（fnOS 应用设置的 `port` 环境变量优先） | 0=不开 |
+| `-port` | 可选 TCP 只读端口（fnOS 应用设置的 `wizard_port` 环境变量优先，兼容旧 `port`） | 0=不开 |
 | `-data` | 数据目录（SQLite + 日志），fnOS 下用 `TRIM_PKGVAR` | `./data` |
 | `-dev` | 跳过管理员校验（**仅本机调试**，生产必须 false） | false |
 | `TRIM_PKGVAR` | fnOS 注入：数据目录（`/vol1/@appdata/guanlan`） | — |
 | `TRIM_APPDEST` | fnOS 注入：安装目录（socket 所在处） | — |
+| `wizard_port` | fnOS 应用设置向导变量：TCP 直连只读端口 | 9780 |
+| `GUANLAN_DISABLE_TCP` | 设为 `1`/`true` 关闭 TCP 直连（重启生效） | 空 |
 
-数据目录内容：`guanlan.db`（历史，WAL）、`guanlan.log`（运行日志，启动脚本 `>>` 追加）、
-`guanlan.pid`。卸载应用**不会删除**数据目录，重装后历史延续。
+数据目录内容：`guanlan.db`（历史，WAL）、`guanlan.log`（运行日志，启动脚本 `>>` 追加，
+权限 600）、`guanlan.pid`（600）；目录本身启动时收紧为 0700。
+**升级/卸载前务必先导出备份**：实测 `install-local` 的卸载会删除该目录；普通
+CLI 卸载本次保留了数据，但不要依赖这一点。
+
+### 端口与直连开关
+
+- **端口声明**：`manifest` 用 `service_port=${wizard_port}`（fnOS 1.2.1200+ 支持向导
+  变量，因此 `os_min_version=1.2.1200`），并设 `checkport=true` 让系统在启动前检查
+  端口占用。
+- **端口来源**：`wizard/config` 的字段名是 `wizard_port`（安装后在应用设置中修改），
+  会以同名环境变量传给生命周期脚本；`cmd/main` 取
+  `port="${wizard_port:-${port:-9780}}"`，校验 1024-65535（非法回退 9780 并记日志）
+  后 `export port` 给二进制（二进制仍读 `port` 环境变量，兼容旧安装留下的变量）。
+  首次安装若系统尚未提供 `wizard_port`，兜底逻辑监听 9780。
+- **直连开关**：设置页「直连访问」把状态写入 SQLite `meta` 表的 `tcp_enabled`；
+  `GUANLAN_DISABLE_TCP=1`（或 `true`/`yes`/`on`）可在环境层强制关闭直连，优先级
+  最高。端口在「应用设置」保存后由 `cmd/config_callback` 自动重启生效；直连开关
+  在设置页保存后**需重启应用**才生效。
+- 关闭直连后只保留 fnOS 网关入口（桌面图标），网关鉴权与管理员校验不受影响。
 
 ## 3. 运行时拓扑
 
 ```
  fnOS 桌面(管理员)          局域网浏览器/手机
-      │ HTTPS               │ HTTP（默认 9780，应用中心可改）
+      │ HTTPS               │ HTTP（默认 9780，wizard_port 可改；设置页可关闭直连）
       ▼                     ▼
  fnOS 统一网关           guanlan 进程 ── TCP listener（MarkTCP：只读 GET）
       │ Unix socket          ▲ 剥掉全部 X-Trim-* 头（防伪造管理员）
@@ -312,10 +338,11 @@ Vue3 + Vite + vue-i18n + ECharts 按需（gzip ~210KB）。页面懒加载分 ch
 
 ## 8. 发版清单
 
-1. `server/cmd/guanlan/main.go` 的 `appVersion` 与 `pkg/guanlan/manifest` 的
-   `version` **同时**递增，manifest 更新 changelog。
-2. `./build.sh`；`cd server && go test ./...` 全绿。
-3. 卸载重装真机验证：healthz / 管理员 200 / 403 矩阵 / TCP 只读 / 版本号。
+1. 只递增 `pkg/guanlan/manifest` 的 `version` 并更新 `changelog`；二进制版本由
+   `build.sh` 从 manifest 注入 `-X main.appVersion`，不要再手改 `main.go`。
+2. `./build.sh`（内含 `go vet` + `go test`、fnpack 必需项检查）全绿。
+3. 覆盖升级真机验证（应用中心界面安装新包，勿用 CLI 覆盖）：healthz / 管理员
+   200 / 403 矩阵 / TCP 只读 / 版本号；升级前先导出配置与历史，并核对数据仍在。
 4. git 提交（过 git-privacy-check skill；fpk 是构建产物不进 git）。
 5. GitHub Release 挂 fpk（推送前对 fpk 解包复扫隐私）。
 
@@ -339,3 +366,5 @@ Vue3 + Vite + vue-i18n + ECharts 按需（gzip ~210KB）。页面懒加载分 ch
 - 0.5.18 历史页「流量」分组：上传/下载总量按速率积分，缩放自适应天/小时/分钟粒度
 - 0.5.19 「访问」页：来源 IP 聚合、失败橙/红标记（nginx 日志增量解析 + 直连自记）
 - 0.5.20 整屏布局：进程/访问页表格按窗口高度收缩、面板内滚动、表头吸顶
+- 0.5.21 打包合规：生命周期脚本状态码/失败日志/健康检查、端口声明改向导变量
+  `wizard_port`、设置页直连开关、日志与 PID 权限 600、build.sh 加固

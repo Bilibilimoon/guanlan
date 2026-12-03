@@ -22,6 +22,7 @@ func (s *Server) configExport(w http.ResponseWriter, r *http.Request) {
 		"intervalMs":   s.col.Interval().Milliseconds(),
 		"dbIntervalMs": s.dbIntervalMs(),
 		"retainDays":   rd,
+		"tcpEnabled":   s.tcpEnabled(),
 		"rules":        rules,
 	})
 }
@@ -45,7 +46,8 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 			L1 int `json:"l1"`
 			L2 int `json:"l2"`
 		} `json:"retainDays"`
-		Rules *[]alert.Rule `json:"rules"`
+		TCPEnabled *bool         `json:"tcpEnabled"`
+		Rules      *[]alert.Rule `json:"rules"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, `{"error":"bad_json"}`, http.StatusBadRequest)
@@ -88,6 +90,15 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 				s.st.SetMeta("retain_l2", strconv.Itoa(rd.L2)) == nil {
 				applied = append(applied, "retainDays")
 			}
+		}
+	}
+	if req.TCPEnabled != nil {
+		v := "0"
+		if *req.TCPEnabled {
+			v = "1"
+		}
+		if s.st.SetMeta("tcp_enabled", v) == nil {
+			applied = append(applied, "tcpEnabled")
 		}
 	}
 	if req.Rules != nil && s.opt.Alert != nil && len(*req.Rules) > 0 && len(*req.Rules) <= 32 {

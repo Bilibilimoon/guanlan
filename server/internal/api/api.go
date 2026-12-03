@@ -40,6 +40,10 @@ type Options struct {
 	Disk *store.DiskGuard
 	// Access 访问记录器（可空：禁用访问记录接口）
 	Access *audit.Auditor
+	// TCPPort 局域网直连端口（0=未配置；main 注入）
+	TCPPort int
+	// TCPEnabled 启动时直连开关快照（main 注入；运行期改动需重启生效）
+	TCPEnabled bool
 }
 
 type Server struct {
@@ -64,6 +68,8 @@ func New(col *collect.Collector, st *store.Store, opt Options) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/healthz", s.healthz)
+	mux.HandleFunc("GET /api/net", s.gateRO(s.netGet))
+	mux.HandleFunc("POST /api/net", s.gate(s.netPost))
 	mux.HandleFunc("/api/realtime", s.gateRO(s.realtime))
 	mux.HandleFunc("/api/ring", s.gateRO(s.ring))
 	mux.HandleFunc("/api/series", s.gateRO(s.series))
@@ -191,6 +197,8 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 			"retainDays":    rd,
 			"authEnabled":   authOn,
 			"authUser":      authUser,
+			"tcpEnabled":    s.tcpEnabled(),
+			"tcpPort":       s.opt.TCPPort,
 		}
 		if s.opt.Disk != nil {
 			ds := s.opt.Disk.Status()

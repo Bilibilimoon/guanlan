@@ -1,15 +1,30 @@
 #!/bin/bash
 # 观澜 (guanlan) 生命周期: start | stop | status | restart
 # 以专用用户 guanlan 运行，无特权；管理页经 fnOS 统一网关（Unix socket）。
+# 约定：status 运行中 exit 0，未运行 exit 3，内部异常 exit 1。
 
-LOG_FILE="${TRIM_PKGVAR:-/vol1/@appdata/guanlan}/guanlan.log"
-PID_FILE="${TRIM_PKGVAR:-/vol1/@appdata/guanlan}/guanlan.pid"
-SOCKET="${TRIM_APPDEST:-/vol1/@appcenter/guanlan}/guanlan.sock"
+APP_NAME="guanlan"
+TRIM_PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/${APP_NAME}}"
+TRIM_APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/${APP_NAME}}"
+TRIM_TEMP_LOGFILE="${TRIM_TEMP_LOGFILE:-${TRIM_PKGVAR}/install.log}"
+
+LOG_FILE="${TRIM_PKGVAR}/guanlan.log"
+PID_FILE="${TRIM_PKGVAR}/guanlan.pid"
+SOCKET="${TRIM_APPDEST}/guanlan.sock"
 
 case "$(uname -m)" in
     x86_64|amd64) BIN="${TRIM_APPDEST}/server/guanlan-amd64" ;;
     *)            BIN="${TRIM_APPDEST}/server/guanlan-arm64" ;;
 esac
+
+# 失败信息同时写系统临时日志（安装/启动面板只认这个）、stderr 和应用日志。
+fail() {
+    local msg="[$(date '+%F %T')] ${APP_NAME}: $1"
+    echo "${msg}" >&2
+    mkdir -p "$(dirname "${TRIM_TEMP_LOGFILE}")" 2>/dev/null || true
+    echo "${msg}" >>"${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    echo "${msg}" >>"${LOG_FILE}" 2>/dev/null || true
+}
 
 check_pid() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 
@@ -25,29 +40,59 @@ find_pid() {
 }
 
 start() {
-    mkdir -p "${TRIM_PKGVAR}"
+    local pid port i
+    mkdir -p "${TRIM_PKGVAR}" 2>/dev/null || {
+        fail "cannot create data dir: ${TRIM_PKGVAR}"
+        return 1
+    }
     if pid=$(find_pid); then
         echo "already running (pid ${pid})"
         return 0
     fi
-    [ -x "${BIN}" ] || { echo "binary missing: ${BIN}"; return 1; }
-    # 端口可由 fnOS 应用设置修改（向导变量 port 变环境变量；默认 9780）
-    export port="${port:-9780}"
+    if [ ! -x "${BIN}" ]; then
+        fail "binary missing or not executable: ${BIN}"
+        return 1
+    fi
+
+    # 端口：应用设置页向导变量 wizard_port 优先，兼容旧 port，缺省 9780。
+    port="${wizard_port:-${port:-9780}}"
+    if [[ ! "${port}" =~ ^[0-9]{1,5}$ ]] || (( 10#${port} < 1024 || 10#${port} > 65535 )); then
+        fail "invalid port '${port}' (expected 1024-65535), fallback to 9780"
+        port=9780
+    fi
+    export port
+
+    # 日志与 PID 可能含访问日志/运行信息，权限收紧到 600。
+    touch "${LOG_FILE}" 2>/dev/null || true
+    chmod 600 "${LOG_FILE}" 2>/dev/null || true
     nohup "${BIN}" -sock "${SOCKET}" -data "${TRIM_PKGVAR}" >>"${LOG_FILE}" 2>&1 &
-    echo $! > "${PID_FILE}"
-    sleep 1
+    echo $! >"${PID_FILE}"
+    chmod 600 "${PID_FILE}" 2>/dev/null || true
+
+    # 健康检查：最多 5 次 × 0.5s；进程存活但 healthz 未就绪不算启动失败。
+    for i in 1 2 3 4 5; do
+        sleep 0.5
+        if pid=$(find_pid); then
+            if curl -s --unix-socket "${SOCKET}" --max-time 2 http://localhost/api/healthz 2>/dev/null | grep -q ok; then
+                echo "started (pid ${pid}, healthz ok)"
+                return 0
+            fi
+        else
+            break
+        fi
+    done
     if pid=$(find_pid); then
-        echo "started (pid ${pid})"
+        echo "started (pid ${pid}, healthz not ready)"
         return 0
     fi
-    echo "start failed, see ${LOG_FILE}"
+    fail "start failed: ${BIN} exited during startup, see ${LOG_FILE}"
     return 1
 }
 
 stop() {
     local pid
     if ! pid=$(find_pid); then
-        rm -f "${PID_FILE}"
+        rm -f "${PID_FILE}" "${SOCKET}" 2>/dev/null
         echo "not running"
         return 0
     fi
@@ -57,7 +102,7 @@ stop() {
         sleep 0.3
     done
     check_pid "$pid" && kill -9 "$pid" 2>/dev/null
-    rm -f "${PID_FILE}" "${SOCKET}"
+    rm -f "${PID_FILE}" "${SOCKET}" 2>/dev/null
     echo "stopped"
     return 0
 }
@@ -67,13 +112,22 @@ status() {
     if pid=$(find_pid); then
         if curl -s --unix-socket "${SOCKET}" --max-time 3 http://localhost/api/healthz 2>/dev/null | grep -q ok; then
             echo "running (pid ${pid}, healthz ok)"
-            return 0
+        else
+            echo "running (pid ${pid}, healthz not ready)"
         fi
-        echo "running (pid ${pid}, healthz not ready)"
         return 0
     fi
+    if [ -e "${PID_FILE}" ] && [ ! -r "${PID_FILE}" ]; then
+        echo "status check failed: pid file unreadable: ${PID_FILE}" >&2
+        return 1
+    fi
+    if [ ! -r "${PID_FILE}" ] && ! command -v pgrep >/dev/null 2>&1; then
+        echo "status check failed: no pid file and pgrep unavailable" >&2
+        return 1
+    fi
+    rm -f "${PID_FILE}" 2>/dev/null
     echo "stopped"
-    return 1
+    return 3
 }
 
 case "${1:-}" in

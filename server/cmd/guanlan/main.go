@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,8 @@ import (
 	"guanlan/server/internal/store"
 )
 
-var appVersion = "0.5.20"
+// appVersion 构建时用 -ldflags "-X main.appVersion=..." 注入；源码默认 dev。
+var appVersion = "dev"
 
 func main() {
 	var (
@@ -44,7 +46,9 @@ func main() {
 		os.Setenv("port", strconv.Itoa(tcpPort))
 	}
 
-	os.MkdirAll(*dataDir, 0o755)
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		log.Fatalf("创建数据目录失败: %v", err)
+	}
 
 	// 采集/落盘间隔：持久化在库 meta 里，运行时可经 /api/config 调整
 	dbPath := filepath.Join(*dataDir, "guanlan.db")
@@ -53,6 +57,21 @@ func main() {
 		log.Fatalf("打开数据库失败: %v", err)
 	}
 	defer st.Close()
+
+	// 目录可能由旧版本以宽松权限创建：统一收紧为 0700
+	if err := os.Chmod(*dataDir, 0o700); err != nil {
+		log.Printf("收紧数据目录权限失败: %v", err)
+	}
+
+	// 局域网直连开关：meta tcp_enabled（缺省开），环境变量 GUANLAN_DISABLE_TCP 可强制关闭
+	tcpOn := true
+	if v, ok := st.GetMeta("tcp_enabled"); ok && v == "0" {
+		tcpOn = false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GUANLAN_DISABLE_TCP"))) {
+	case "1", "true", "yes", "on":
+		tcpOn = false
+	}
 
 	// 磁盘空间守卫：剩余空间低于设置阈值时暂停历史落盘（采集与实时曲线照常）
 	guard := store.NewDiskGuard(st, *dataDir)
@@ -124,12 +143,14 @@ func main() {
 	}()
 
 	h := api.New(col, st, api.Options{
-		Dev:     *dev,
-		Version: appVersion,
-		Alert:   alertEval,
-		DbPath:  dbPath,
-		Disk:    guard,
-		Access:  access,
+		Dev:        *dev,
+		Version:    appVersion,
+		Alert:      alertEval,
+		DbPath:     dbPath,
+		Disk:       guard,
+		Access:     access,
+		TCPPort:    tcpPort,
+		TCPEnabled: tcpOn,
 		SetConfig: func(intervalMs, dbMs int64) error {
 			if intervalMs > 0 {
 				col.SetInterval(time.Duration(intervalMs) * time.Millisecond)
@@ -162,8 +183,14 @@ func main() {
 	os.Chmod(*sock, 0o660)
 	log.Printf("socket 模式：%s", *sock)
 
-	// 可选 TCP：局域网直连只读访问（写/管理仅网关），端口来自 fnOS 应用设置
-	if tcpPort > 0 {
+	// 可选 TCP：局域网直连只读访问（写/管理仅网关）。仅网关（socket）模式下、
+	// 端口 > 0 且开关打开时监听；开关改动在重启后生效。
+	switch {
+	case tcpPort <= 0:
+		log.Printf("TCP 直连未启用：未配置端口（port=0）")
+	case !tcpOn:
+		log.Printf("TCP 直连已关闭：跳过 0.0.0.0:%d（meta tcp_enabled=0 或 GUANLAN_DISABLE_TCP）", tcpPort)
+	default:
 		go func() {
 			log.Printf("TCP 只读模式：0.0.0.0:%d", tcpPort)
 			if err := http.ListenAndServe(fmt.Sprintf("0.0.0.0:%d", tcpPort), api.MarkTCP(h)); err != nil {

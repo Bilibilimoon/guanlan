@@ -1,4 +1,7 @@
 #!/bin/bash
-# 安装初始化：建数据目录（观澜无向导配置项）
-mkdir -p "${TRIM_PKGVAR:-/vol1/@appdata/guanlan}"
+# 安装初始化：数据目录通常由应用中心创建；这里只兜底。
+# 注意：安装阶段可能以非 root 用户执行，父目录不可写时失败不应阻塞安装。
+if [ ! -d "${TRIM_PKGVAR:-/vol1/@appdata/guanlan}" ]; then
+    mkdir -p "${TRIM_PKGVAR:-/vol1/@appdata/guanlan}" 2>/dev/null || true
+fi
 exit 0

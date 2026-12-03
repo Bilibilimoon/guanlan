@@ -15,6 +15,7 @@ const DB_CHOICES = [5, 10, 15, 30, 60]
 onMounted(async () => {
   try { cfg.value = await getJSON('api/config') } catch (e) { /* 忽略 */ }
   try { meta.value = await getJSON('api/meta') } catch (e) { /* 忽略 */ }
+  await loadNet()
   if (cfg.value?.authUser) authUser.value = cfg.value.authUser
 })
 
@@ -44,6 +45,21 @@ async function saveAuth() {
 async function disableAuth() {
   await save({ authEnabled: false })
   authPass.value = ''
+}
+
+// 局域网直连开关：保存到 meta，重启应用后生效（仅网关入口时关闭该端口）
+const netState = ref(null)
+const tcpMsg = ref('')
+async function loadNet() {
+  try { netState.value = await getJSON('api/net') } catch (e) { /* 忽略 */ }
+}
+async function toggleTcp() {
+  if (!netState.value) return
+  try {
+    netState.value = await postJSON('api/net', { tcpEnabled: !netState.value.tcpEnabled })
+    tcpMsg.value = t('set.tcpRestart')
+    setTimeout(() => (tcpMsg.value = ''), 4000)
+  } catch (e) { /* 忽略 */ }
 }
 
 // 磁盘空间保护：剩余空间低于阈值时暂停历史落盘
@@ -246,6 +262,24 @@ async function doClear() {
         <span class="unit">{{ t('set.days') }}</span>
       </div>
       <p class="hint">{{ t('set.retainHint') }}</p>
+    </section>
+
+    <section class="panel">
+      <h3>{{ t('set.tcp') }}</h3>
+      <div class="row">
+        <label>{{ t('set.tcpStatus') }}</label>
+        <b v-if="netState" :class="netState.tcpEnabled ? 'ok' : 'off'">
+          {{ netState.tcpEnabled ? t('set.tcpOn') : t('set.tcpOff') }}
+        </b>
+        <span v-if="netState && netState.tcpPort" class="mono">:{{ netState.tcpPort }}</span>
+      </div>
+      <div class="row">
+        <button v-if="netState" class="btn" @click="toggleTcp">
+          {{ netState.tcpEnabled ? t('set.tcpDisable') : t('set.tcpEnable') }}
+        </button>
+        <span v-if="tcpMsg" class="ok">{{ tcpMsg }}</span>
+      </div>
+      <p class="hint">{{ t('set.tcpHint') }}</p>
     </section>
 
     <section class="panel">
