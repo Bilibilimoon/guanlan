@@ -32,6 +32,10 @@
 | `/api/alerts/rules` | POST/PUT | 管理 + CSRF | 整体替换告警规则（≤32 条） |
 | `/api/alerts/ack` | POST | 管理 + CSRF | 确认告警 |
 | `/api/visitors?hours=24` | GET | 读 | 按来源 IP 汇总的访问记录（`hours` 1~720；可选 `ip` 子串、`fail=1`、`limit`） |
+| `/api/history/export` | POST | 管理 + CSRF | 创建历史导出任务（见下），body 可带 `start`/`end`（Unix 秒，缺省全量） |
+| `/api/history/export/status` | GET | 管理 | 查询导出任务进度（`?id=`） |
+| `/api/history/export/download` | GET | 管理 | 下载已完成的导出文件（`?id=`；不压缩、带 `Content-Length`） |
+| `/api/history/import` | POST | 管理 + CSRF | 导入历史库（`?dryRun=1` 只预览，见下） |
 
 ## 序列查询 `GET /api/series`
 
@@ -97,7 +101,65 @@ body：`{"tcpEnabled": true|false}`。要求 `X-Requested-With: guanlan`（CSRF�
 **修改需重启应用生效**（应用设置页保存后有提示；`GUANLAN_DISABLE_TCP=1/true/yes/on`
 可强制关闭直连，优先级高于该开关）。
 
-## 隐私与安全说明
+## 历史导出
+
+导出是**后台异步任务**：先创建任务拿 `id`，轮询进度，完成后用浏览器原生下载
+（设置页已封装好这三步）。任务只允许一个并发，同一时间重复创建返回 409。
+
+### `POST /api/history/export`
+
+```json
+{ "start": 1792974304, "end": 1792981306 }
+```
+
+- `start`/`end` 为 Unix 秒，均可省略；省略或 `end` 晚于当前时间时按当前时间，
+  `start < 0` 按 0，`start > 0 且 start >= end` 返回 `400 {"error":"bad_range"}`。
+- 有任务正在生成时返回 `409 {"error":"busy"}`。
+- 成功返回 `{"id":"<12字节hex>","start":<实际开始>,"end":<实际结束>}`。
+
+导出内容：`metrics` / `meta` 全量，`points_l0/l1/l2`、`access_hourly`、`alerts`
+按时间段裁剪；导出库与主库表结构一致，可直接被 `/api/history/import` 识别。
+限制：单次最多 4000 万行、2GB；任务 30 分钟后自动过期清理。
+
+### `GET /api/history/export/status?id=<id>`
+
+```json
+{
+  "id": "a701be4863d9fab09aa6d5d9",
+  "status": "running",        // running | done | error
+  "stage": "copy",            // count | metrics | <指标名> | access | alerts | done
+  "done": 8541, "total": 232600, "bytes": 200704,
+  "start": 1792974304, "end": 1792981306,
+  "error": ""
+}
+```
+
+未知 `id` 返回 404；`error` 非空时前端应提示失败原因（如
+`too_large: <n> rows (limit 40000000)`、`too_large: <n> bytes`、`export_empty`）。
+
+### `GET /api/history/export/download?id=<id>`
+
+仅在 `status == "done"` 时可用，否则 `409 {"error":"not_ready"}`。
+响应为 `application/octet-stream`，带 `Content-Disposition: attachment` 与
+`Content-Length`，**不经过 gzip**（浏览器下载栏可显示真实进度）。
+下载结束（或任务过期）后临时文件与任务记录自动清理；断点续传不支持，中断后
+需重新生成。
+
+## 历史导入
+
+`POST /api/history/import`，body 为之前导出的 `.db` 文件字节（上限 1GB）。
+
+- `?dryRun=1`：只校验并统计，返回
+  `{"ok":true,"l0":1633724,"l1":82123,"l2":5904,"total":1721751}`，
+  设置页用它在正式导入前给用户预览。
+- 校验：必须含 `metrics/points_l0/l1/l2` 四张表（否则 400
+  `not_guanlan_backup`）；文件中的序列名必须都是当前库认识的（否则 422
+  `metrics_mismatch`；当前库多出的新指标不影响旧备份导入）。
+- 非 dryRun：按主键 `INSERT OR REPLACE` 合并三层时序（幂等、覆盖同时间点），
+  不改动当前配置；返回 `{"imported":true,"totalRows":<合并后总行数>}`。
+  合并后降采样游标归零，按保留窗口重新聚合。
+
+
 
 - `/api/healthz` 固定免认证（供网关/监控探活），只返回 `ok`，不泄漏任何信息。
 - 密码只以加盐迭代摘要存于本地 SQLite，接口任何响应都不含明文或摘要。
