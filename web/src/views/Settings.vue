@@ -283,16 +283,33 @@ async function doImportHistory() {
   setTimeout(() => (histMsg.value = ''), 5000)
 }
 
-// 清空历史数据（模态二次确认）
+// 清空历史数据（模态二次确认；可选只删某时间点之前的旧数据）
 const showClear = ref(false)
 const clearing = ref(false)
 const clearDone = ref('')
+const clearRange = ref('all')
+const CLEAR_RANGES = [
+  { key: 'all', days: 0 },
+  { key: '1d', days: 1 },
+  { key: '7d', days: 7 },
+  { key: '30d', days: 30 },
+  { key: '90d', days: 90 },
+  { key: '180d', days: 180 },
+  { key: '365d', days: 365 },
+]
+const clearBefore = computed(() => {
+  const r = CLEAR_RANGES.find((x) => x.key === clearRange.value)
+  if (!r || !r.days) return 0
+  return Math.floor(Date.now() / 1000) - r.days * 86400
+})
+const clearDate = computed(() => (clearBefore.value ? new Date(clearBefore.value * 1000).toLocaleString() : ''))
 async function doClear() {
   clearing.value = true
   try {
-    await postJSON('api/data/clear', { confirm: 'CLEAR' })
+    const before = clearBefore.value
+    await postJSON('api/data/clear', before > 0 ? { confirm: 'CLEAR', before } : { confirm: 'CLEAR' })
     meta.value = await getJSON('api/meta')
-    clearDone.value = t('set.clearDone')
+    clearDone.value = before > 0 ? t('set.clearDoneRange') : t('set.clearDone')
     showClear.value = false
   } catch (e) { /* 忽略 */ }
   clearing.value = false
@@ -414,7 +431,18 @@ async function doClear() {
         </template>
       </template>
       <div class="danger-zone">
-        <button class="danger-btn" @click="showClear = true">🗑 {{ t('set.clearBtn') }}</button>
+        <div class="clear-row">
+          <select v-model="clearRange" class="sel">
+            <option value="all">{{ t('set.clearRangeAll') }}</option>
+            <option value="1d">{{ t('set.clearRange1d') }}</option>
+            <option value="7d">{{ t('set.clearRange7d') }}</option>
+            <option value="30d">{{ t('set.clearRange30d') }}</option>
+            <option value="90d">{{ t('set.clearRange90d') }}</option>
+            <option value="180d">{{ t('set.clearRange180d') }}</option>
+            <option value="365d">{{ t('set.clearRange365d') }}</option>
+          </select>
+          <button class="danger-btn" @click="showClear = true">🗑 {{ t('set.clearBtn') }}</button>
+        </div>
         <p class="hint">{{ t('set.clearHint') }}</p>
         <span v-if="clearDone" class="ok">{{ clearDone }}</span>
       </div>
@@ -489,13 +517,19 @@ async function doClear() {
     <!-- 清空确认模态 -->
     <div v-if="showClear" class="modal-mask" @click.self="showClear = false">
       <div class="modal">
-        <h4>{{ t('set.clearTitle') }}</h4>
-        <p>{{ t('set.clearBody') }}</p>
-        <p class="warn">{{ t('set.clearWarn') }}</p>
+        <h4>{{ clearBefore ? t('set.clearTitleRange') : t('set.clearTitle') }}</h4>
+        <template v-if="clearBefore">
+          <p>{{ t('set.clearBodyRange', { date: clearDate }) }}</p>
+          <p class="warn">{{ t('set.clearWarnRange') }}</p>
+        </template>
+        <template v-else>
+          <p>{{ t('set.clearBody') }}</p>
+          <p class="warn">{{ t('set.clearWarn') }}</p>
+        </template>
         <div class="modal-btns">
           <button class="btn" @click="showClear = false">{{ t('set.cancel') }}</button>
           <button class="danger-btn" :disabled="clearing" @click="doClear">
-            {{ clearing ? '…' : t('set.clearConfirm') }}</button>
+            {{ clearing ? '…' : (clearBefore ? t('set.clearConfirmRange') : t('set.clearConfirm')) }}</button>
         </div>
       </div>
     </div>
@@ -521,6 +555,7 @@ async function doClear() {
 .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
 .mono { font-family: ui-monospace, Consolas, monospace; }
 .danger-zone { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.clear-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .danger-btn {
   background: rgba(248, 81, 73, 0.12); color: var(--red);
   border: 1px solid var(--red); border-radius: 6px;

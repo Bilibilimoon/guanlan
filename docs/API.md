@@ -28,7 +28,7 @@
 | `/api/config/import` | POST | 管理 + CSRF | 导入配置 JSON |
 | `/api/net` | GET | 读 | 局域网直连状态（`tcpEnabled` / `tcpPort` / `restartRequired`） |
 | `/api/net` | POST | 管理 + CSRF | 切换局域网直连（见下），重启应用后生效 |
-| `/api/data/clear` | POST | 管理 + CSRF | 清空历史数据，body 必须为 `{"confirm":"CLEAR"}` |
+| `/api/data/clear` | POST | 管理 + CSRF | 清空历史数据：body `{"confirm":"CLEAR"}` 清空全部；可加可选 `"before":<Unix 秒>` 只删除早于该时刻的时序与告警（见下） |
 | `/api/alerts/rules` | POST/PUT | 管理 + CSRF | 整体替换告警规则（≤32 条） |
 | `/api/alerts/ack` | POST | 管理 + CSRF | 确认告警 |
 | `/api/visitors?hours=24` | GET | 读 | 按来源 IP 汇总的访问记录（`hours` 1~720；可选 `ip` 子串、`fail=1`、`limit`） |
@@ -36,6 +36,19 @@
 | `/api/history/export/status` | GET | 管理 | 查询导出任务进度（`?id=`） |
 | `/api/history/export/download` | GET | 管理 | 下载已完成的导出文件（`?id=`；不压缩、带 `Content-Length`） |
 | `/api/history/import` | POST | 管理 + CSRF | 导入历史库（`?dryRun=1` 只预览，见下） |
+
+## 清空历史 `POST /api/data/clear`
+
+- body 必须带 `"confirm":"CLEAR"`（否则 400 `confirm_required`），仅管理员 +
+  `X-Requested-With: guanlan`。
+- `"before"` 缺省或为 `0`：清空全部历史时序（`points_l0/l1/l2`）与告警记录
+  （`alerts`），降采样游标 `ds_l1_pos/ds_l2_pos` 归零。
+- `"before":<Unix 秒>`：只删除 `t < before` 的时序与 `started < before` 的告警，
+  **保留该时刻及之后的数据**；降采样游标保持不变。`before` 为负数或晚于当前
+  时间返回 400 `bad_before`，不删除任何数据。
+- 配置、`access_hourly`、`metrics`、`meta` 不受影响；删除后执行 `VACUUM` 回收空间。
+- 响应：`{"cleared":true}`；带 `before` 时额外返回 `"before":<值>`；失败返回 500
+  `clear_failed`。
 
 ## 序列查询 `GET /api/series`
 

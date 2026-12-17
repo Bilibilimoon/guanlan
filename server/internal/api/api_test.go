@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"guanlan/server/internal/collect"
 	"guanlan/server/internal/store"
@@ -130,5 +132,96 @@ func TestSeriesLevelWhitelist(t *testing.T) {
 	// 空参数：400
 	if w := get(h, "/api/series?metrics=&start=0&end=0", admin); w.Code != 400 {
 		t.Fatalf("空参数 = %d, want 400", w.Code)
+	}
+}
+
+func TestDataClearBefore(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/t.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	col := collect.NewCollector(16)
+	col.Start(0)
+	h := New(col, st, Options{
+		Version:   "test",
+		DbPath:    t.TempDir() + "/t.db",
+		SetConfig: func(intervalMs, dbMs int64) error { return nil },
+	})
+	admin := map[string]string{"X-Trim-Isadmin": "true", "X-Requested-With": "guanlan", "Content-Type": "application/json"}
+	now := time.Now().Unix()
+	oldT, newT := now-10*86400, now
+	cutoff := now - 5*86400
+	db := st.DB()
+	for _, tb := range []string{"points_l0", "points_l1", "points_l2"} {
+		for _, ts := range []int64{oldT, newT} {
+			if _, err := db.Exec(`INSERT INTO `+tb+`(t,k,v) VALUES(?,?,?)`, ts, "cpu", 1.0); err != nil {
+				t.Fatalf("插入 %s: %v", tb, err)
+			}
+		}
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS alerts(
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		started INTEGER NOT NULL, resolved INTEGER DEFAULT 0,
+		rule_id TEXT NOT NULL, metric TEXT NOT NULL, value REAL, level TEXT, acked INTEGER DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range []int64{oldT, newT} {
+		if _, err := db.Exec(`INSERT INTO alerts(started,rule_id,metric) VALUES(?,?,?)`, ts, "r", "cpu"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetMeta("ds_l1_pos", "12345"); err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int64 {
+		var n int64
+		if err := db.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatalf("count %q: %v", q, err)
+		}
+		return n
+	}
+	// 非法 before：负数 / 未来 → 400，且不删数据
+	for _, bad := range []int64{-1, now + 3600} {
+		if w := post(h, "/api/data/clear", fmt.Sprintf(`{"confirm":"CLEAR","before":%d}`, bad), admin); w.Code != 400 {
+			t.Fatalf("before=%d = %d, want 400", bad, w.Code)
+		}
+	}
+	if n := count(`SELECT COUNT(*) FROM points_l0`); n != 2 {
+		t.Fatalf("非法请求后 points_l0 = %d, want 2", n)
+	}
+	// 只删 5 天前的旧数据：旧数据删除、新数据保留、告警同步、游标不重置
+	if w := post(h, "/api/data/clear", fmt.Sprintf(`{"confirm":"CLEAR","before":%d}`, cutoff), admin); w.Code != 200 {
+		t.Fatalf("按时间段删除 = %d, want 200", w.Code)
+	}
+	for _, tb := range []string{"points_l0", "points_l1", "points_l2"} {
+		if n := count(`SELECT COUNT(*) FROM `+tb+` WHERE t < ?`, cutoff); n != 0 {
+			t.Fatalf("%s 旧数据未删除: %d", tb, n)
+		}
+		if n := count(`SELECT COUNT(*) FROM `+tb+` WHERE t >= ?`, cutoff); n != 1 {
+			t.Fatalf("%s 新数据丢失: %d", tb, n)
+		}
+	}
+	if n := count(`SELECT COUNT(*) FROM alerts WHERE started < ?`, cutoff); n != 0 {
+		t.Fatalf("旧告警未删除: %d", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM alerts WHERE started >= ?`, cutoff); n != 1 {
+		t.Fatalf("新告警丢失: %d", n)
+	}
+	if v, _ := st.GetMeta("ds_l1_pos"); v != "12345" {
+		t.Fatalf("按时间段删除不应重置降采样游标，得到 %q", v)
+	}
+	// 全部清空（before 缺省）仍归零游标并清空剩余数据
+	if w := post(h, "/api/data/clear", `{"confirm":"CLEAR"}`, admin); w.Code != 200 {
+		t.Fatalf("全部清空 = %d, want 200", w.Code)
+	}
+	for _, tb := range []string{"points_l0", "points_l1", "points_l2", "alerts"} {
+		if n := count(`SELECT COUNT(*) FROM ` + tb); n != 0 {
+			t.Fatalf("%s 全清后残留 %d 行", tb, n)
+		}
+	}
+	if v, _ := st.GetMeta("ds_l1_pos"); v != "0" {
+		t.Fatalf("全清后游标 = %q, want 0", v)
 	}
 }

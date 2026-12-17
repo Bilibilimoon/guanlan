@@ -1,6 +1,6 @@
 # 观澜（guanlan）开发记录（面向后续维护者 / AI）
 
-最后更新：2026-12-04，对应版本 **0.5.22**。发布渠道：GitHub Releases（tag 挂 `guanlan.fpk`），
+最后更新：2026-12-18，对应版本 **0.5.23**。发布渠道：GitHub Releases（tag 挂 `guanlan.fpk`），
 完整变更列表见 [CHANGELOG.md](CHANGELOG.md)。
 
 这份文档记录「为什么这么做」和「踩过哪些坑」，README.md 只讲用户怎么装怎么用。
@@ -31,7 +31,7 @@
 ./build.sh
 # 产物：pkg/guanlan/guanlan.fpk 与本机架构 ./guanlan
 
-# 单元测试（采集/存储/降采样/告警/鉴权/直连开关/磁盘守卫/历史导出共 48 例）
+# 单元测试（采集/存储/降采样/告警/鉴权/直连开关/磁盘守卫/历史导出/按时间段清空共 49 例）
 cd server && go test ./...
 
 # 本机直跑开发实例（跳过管理员校验）
@@ -200,7 +200,9 @@ alerts/ack`。写操作一律要求 `X-Requested-With: guanlan`（防跨站表�
 
 配置持久化在 SQLite `meta` 表（interval_ms / db_interval_ms / retain_l0..l2 /
 alert_rules / ds_l1_pos / ds_l2_pos / disk_min_gb / auth_user / auth_salt /
-auth_hash），运行时可改即时生效。`data/clear` 要求 `{"confirm":"CLEAR"}` 双保险。
+auth_hash），运行时可改即时生效。`data/clear` 要求 `{"confirm":"CLEAR"}` 双保险；
+可选 `"before":<Unix 秒>` 只删除该时刻之前的时序与告警（保留之后数据、不重置
+降采样游标），缺省/0 为全清并归零游标。
 
 ## 6. 前端结构
 
@@ -343,6 +345,12 @@ Vue3 + Vite + vue-i18n + ECharts 按需（gzip ~210KB）。页面懒加载分 ch
    进度、完成后原生下载并跳过 gzip。代价：生成期间临时文件占盘；任务状态只在
    内存（进程重启后任务丢失，重新生成即可）；单次下载后清理、不支持断点续传。
 
+28. **按时间段清空的游标取舍（v0.5.23）**：`data/clear` 增加可选 `before`（Unix 秒）。
+    按时间段删除只做 `DELETE ... WHERE t < before` 与 `alerts WHERE started < before`，
+    **不重置**降采样游标——游标是“已聚合到的时刻”，清掉的旧数据不会重算；只有全清
+    （`before` 缺省或 0）才归零游标，从空库重新聚合。`before` 晚于当前时间或为负返回
+    400，避免“未来时间”被误当成全清；`access_hourly`/`metrics`/`meta` 不受影响。
+
 ## 8. 发版清单
 
 1. 只递增 `pkg/guanlan/manifest` 的 `version` 并更新 `changelog`；二进制版本由
@@ -379,3 +387,5 @@ Vue3 + Vite + vue-i18n + ECharts 按需（gzip ~210KB）。页面懒加载分 ch
   `wizard_port`、设置页直连开关、日志与 PID 权限 600、build.sh 加固
 - 0.5.22 历史导出重构（时间段/后台任务/进度/原生下载、绕 gzip）与无线网卡
   温度哨兵值过滤（采集/告警/前端三层）
+- 0.5.23 清空历史支持按时间段删除：设置页下拉选择「全部历史 / 早于 1 天 / 1 周 /
+  1 个月 / 3 个月 / 6 个月 / 1 年」，`data/clear` 增加可选 `before`（保留之后数据）

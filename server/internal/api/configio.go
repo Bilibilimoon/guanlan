@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"guanlan/server/internal/alert"
 )
@@ -121,7 +122,9 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"applied": applied})
 }
 
-// dataClear POST {"confirm":"CLEAR"}：清空全部历史时序与告警记录（保留配置）。
+// dataClear POST {"confirm":"CLEAR","before":<unix秒>}：
+// 清空历史时序与告警记录（保留配置与 access_hourly/metrics/meta）。
+// before 缺省或为 0 表示全部清空；before > 0 表示只删除该时刻之前的记录，保留之后的数据。
 // 要求管理员 + 防跨站头 + 明文确认词，杜绝误删。
 func (s *Server) dataClear(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -134,9 +137,14 @@ func (s *Server) dataClear(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Confirm string `json:"confirm"`
+		Before  int64  `json:"before"` // Unix 秒；0 = 全部
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128)).Decode(&req); err != nil || req.Confirm != "CLEAR" {
 		http.Error(w, `{"error":"confirm_required"}`, http.StatusBadRequest)
+		return
+	}
+	if req.Before < 0 || req.Before > time.Now().Unix() {
+		http.Error(w, `{"error":"bad_before"}`, http.StatusBadRequest)
 		return
 	}
 	db := s.st.DB()
@@ -146,15 +154,33 @@ func (s *Server) dataClear(w http.ResponseWriter, r *http.Request) {
 		started INTEGER NOT NULL, resolved INTEGER DEFAULT 0,
 		rule_id TEXT NOT NULL, metric TEXT NOT NULL, value REAL, level TEXT, acked INTEGER DEFAULT 0
 	)`)
-	for _, t := range []string{"points_l0", "points_l1", "points_l2", "alerts"} {
-		if _, err := db.Exec(`DELETE FROM ` + t); err != nil {
+	if req.Before == 0 {
+		for _, t := range []string{"points_l0", "points_l1", "points_l2", "alerts"} {
+			if _, err := db.Exec(`DELETE FROM ` + t); err != nil {
+				http.Error(w, `{"error":"clear_failed"}`, http.StatusInternalServerError)
+				return
+			}
+		}
+		// 全部清空后降采样游标归零，从新数据重新聚合
+		s.st.SetMeta("ds_l1_pos", "0")
+		s.st.SetMeta("ds_l2_pos", "0")
+	} else {
+		// 只删 before 之前的旧数据；降采样游标表示“已聚合到”的时刻，保持不变即可
+		for _, t := range []string{"points_l0", "points_l1", "points_l2"} {
+			if _, err := db.Exec(`DELETE FROM `+t+` WHERE t < ?`, req.Before); err != nil {
+				http.Error(w, `{"error":"clear_failed"}`, http.StatusInternalServerError)
+				return
+			}
+		}
+		if _, err := db.Exec(`DELETE FROM alerts WHERE started < ?`, req.Before); err != nil {
 			http.Error(w, `{"error":"clear_failed"}`, http.StatusInternalServerError)
 			return
 		}
 	}
-	// 降采样游标归零，从新数据重新聚合
-	s.st.SetMeta("ds_l1_pos", "0")
-	s.st.SetMeta("ds_l2_pos", "0")
 	db.Exec(`VACUUM`)
-	writeJSON(w, map[string]any{"cleared": true})
+	resp := map[string]any{"cleared": true}
+	if req.Before > 0 {
+		resp["before"] = req.Before
+	}
+	writeJSON(w, resp)
 }
